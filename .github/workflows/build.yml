@@ -1,5 +1,8 @@
 name: DZ VELOCITY - Android Build
 
+# NOTE: the project is stored in the repo as two zip files inside /parts.
+# Every job unzips them first, so GitHub rebuilds the full Godot project by itself.
+
 # Debug APK on every push / pull request (installable right away, signed with the debug key).
 # Signed release APK + AAB when you push a tag like v1.0.0 (or run the workflow by hand with "release" ticked)
 # and the keystore secrets below exist.
@@ -39,6 +42,12 @@ jobs:
       image: barichello/godot-ci:4.7.2
     steps:
       - uses: actions/checkout@v4
+      - name: Extract project parts (unzip)
+        run: |
+          test -d parts || { echo "::error::parts/ folder with the zip files is missing"; exit 1; }
+          for z in parts/*.zip; do echo "Extracting $z"; unzip -q -o "$z"; done
+          rm -rf parts
+          test -f project.godot || { echo "::error::project.godot not found after extraction"; exit 1; }
       - name: Import project
         run: godot --headless --path . --import || true
       - name: Parse every GDScript file
@@ -57,6 +66,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Extract project parts (unzip)
+        run: |
+          test -d parts || { echo "::error::parts/ folder with the zip files is missing"; exit 1; }
+          for z in parts/*.zip; do echo "Extracting $z"; unzip -q -o "$z"; done
+          rm -rf parts
+          test -f project.godot || { echo "::error::project.godot not found after extraction"; exit 1; }
 
       - name: Project info
         run: |
@@ -135,6 +150,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Extract project parts (unzip)
+        run: |
+          test -d parts || { echo "::error::parts/ folder with the zip files is missing"; exit 1; }
+          for z in parts/*.zip; do echo "Extracting $z"; unzip -q -o "$z"; done
+          rm -rf parts
+          test -f project.godot || { echo "::error::project.godot not found after extraction"; exit 1; }
 
       - name: Check signing secrets
         id: ks
