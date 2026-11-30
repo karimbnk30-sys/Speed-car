@@ -1,6 +1,6 @@
 name: DZ VELOCITY - Android Build
 
-# NOTE: the project is stored in the repo as two zip files (repo root or /parts).
+# NOTE: the project is stored in the repo as two zip files inside /parts.
 # Every job unzips them first, so GitHub rebuilds the full Godot project by itself.
 
 # Debug APK on every push / pull request (installable right away, signed with the debug key).
@@ -44,10 +44,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Extract project parts (unzip)
         run: |
-          ls -la
-          for z in DZ_VELOCITY_part*.zip parts/*.zip; do
-            [ -f "$z" ] && { echo "Extracting $z"; unzip -q -o "$z"; rm -f "$z"; }
-          done
+          test -d parts || { echo "::error::parts/ folder with the zip files is missing"; exit 1; }
+          for z in parts/*.zip; do echo "Extracting $z"; unzip -q -o "$z"; done
+          rm -rf parts
           test -f project.godot || { echo "::error::project.godot not found after extraction"; exit 1; }
       - name: Import project
         run: godot --headless --path . --import || true
@@ -69,10 +68,9 @@ jobs:
         uses: actions/checkout@v4
       - name: Extract project parts (unzip)
         run: |
-          ls -la
-          for z in DZ_VELOCITY_part*.zip parts/*.zip; do
-            [ -f "$z" ] && { echo "Extracting $z"; unzip -q -o "$z"; rm -f "$z"; }
-          done
+          test -d parts || { echo "::error::parts/ folder with the zip files is missing"; exit 1; }
+          for z in parts/*.zip; do echo "Extracting $z"; unzip -q -o "$z"; done
+          rm -rf parts
           test -f project.godot || { echo "::error::project.godot not found after extraction"; exit 1; }
 
       - name: Project info
@@ -154,10 +152,9 @@ jobs:
         uses: actions/checkout@v4
       - name: Extract project parts (unzip)
         run: |
-          ls -la
-          for z in DZ_VELOCITY_part*.zip parts/*.zip; do
-            [ -f "$z" ] && { echo "Extracting $z"; unzip -q -o "$z"; rm -f "$z"; }
-          done
+          test -d parts || { echo "::error::parts/ folder with the zip files is missing"; exit 1; }
+          for z in parts/*.zip; do echo "Extracting $z"; unzip -q -o "$z"; done
+          rm -rf parts
           test -f project.godot || { echo "::error::project.godot not found after extraction"; exit 1; }
 
       - name: Check signing secrets
