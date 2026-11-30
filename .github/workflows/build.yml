@@ -1,6 +1,6 @@
 name: DZ VELOCITY - Android Build
 
-# NOTE: the project is stored in the repo as two zip files inside /parts.
+# NOTE: the project is stored in the repo as several zip files (each under 20 MB) inside /parts (DZ_VELOCITY_part1.zip ... partN.zip).
 # Every job unzips them first, so GitHub rebuilds the full Godot project by itself.
 
 # Debug APK on every push / pull request (installable right away, signed with the debug key).
@@ -46,11 +46,17 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          zips=(parts/*.zip DZ_VELOCITY_part*.zip)
+          # the project lives in the repo as several zips (each under 20 MB): parts/*.zip (or DZ_VELOCITY_part*.zip in the root)
+          mapfile -t zips < <(ls -1 parts/*.zip DZ_VELOCITY_part*.zip 2>/dev/null | sort -V)
           if [ ${#zips[@]} -eq 0 ]; then echo "::error::no project zip files found (looked in parts/ and repo root)"; ls -la; exit 1; fi
-          for z in "${zips[@]}"; do echo "Extracting $z"; unzip -q -o "$z"; done
+          for z in "${zips[@]}"; do
+            unzip -tq "$z" > /dev/null || { echo "::error::$z is damaged or incomplete - upload it again"; exit 1; }
+            echo "Extracting $z"; unzip -q -o "$z"
+          done
           rm -rf parts DZ_VELOCITY_part*.zip
-          test -f project.godot || { echo "::error::project.godot not found after extraction"; exit 1; }
+          test -f project.godot || { echo "::error::project.godot not found after extraction (is a part missing?)"; exit 1; }
+          test -f models/vehicles/hypercar.glb || { echo "::error::vehicle models missing - a zip part was not uploaded"; exit 1; }
+          echo "Project extracted: $(find . -type f | wc -l) files"
       - name: Import project
         run: godot --headless --path . --import || true
       - name: Parse every GDScript file
@@ -73,11 +79,17 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          zips=(parts/*.zip DZ_VELOCITY_part*.zip)
+          # the project lives in the repo as several zips (each under 20 MB): parts/*.zip (or DZ_VELOCITY_part*.zip in the root)
+          mapfile -t zips < <(ls -1 parts/*.zip DZ_VELOCITY_part*.zip 2>/dev/null | sort -V)
           if [ ${#zips[@]} -eq 0 ]; then echo "::error::no project zip files found (looked in parts/ and repo root)"; ls -la; exit 1; fi
-          for z in "${zips[@]}"; do echo "Extracting $z"; unzip -q -o "$z"; done
+          for z in "${zips[@]}"; do
+            unzip -tq "$z" > /dev/null || { echo "::error::$z is damaged or incomplete - upload it again"; exit 1; }
+            echo "Extracting $z"; unzip -q -o "$z"
+          done
           rm -rf parts DZ_VELOCITY_part*.zip
-          test -f project.godot || { echo "::error::project.godot not found after extraction"; exit 1; }
+          test -f project.godot || { echo "::error::project.godot not found after extraction (is a part missing?)"; exit 1; }
+          test -f models/vehicles/hypercar.glb || { echo "::error::vehicle models missing - a zip part was not uploaded"; exit 1; }
+          echo "Project extracted: $(find . -type f | wc -l) files"
 
       - name: Project info
         run: |
@@ -160,11 +172,17 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          zips=(parts/*.zip DZ_VELOCITY_part*.zip)
+          # the project lives in the repo as several zips (each under 20 MB): parts/*.zip (or DZ_VELOCITY_part*.zip in the root)
+          mapfile -t zips < <(ls -1 parts/*.zip DZ_VELOCITY_part*.zip 2>/dev/null | sort -V)
           if [ ${#zips[@]} -eq 0 ]; then echo "::error::no project zip files found (looked in parts/ and repo root)"; ls -la; exit 1; fi
-          for z in "${zips[@]}"; do echo "Extracting $z"; unzip -q -o "$z"; done
+          for z in "${zips[@]}"; do
+            unzip -tq "$z" > /dev/null || { echo "::error::$z is damaged or incomplete - upload it again"; exit 1; }
+            echo "Extracting $z"; unzip -q -o "$z"
+          done
           rm -rf parts DZ_VELOCITY_part*.zip
-          test -f project.godot || { echo "::error::project.godot not found after extraction"; exit 1; }
+          test -f project.godot || { echo "::error::project.godot not found after extraction (is a part missing?)"; exit 1; }
+          test -f models/vehicles/hypercar.glb || { echo "::error::vehicle models missing - a zip part was not uploaded"; exit 1; }
+          echo "Project extracted: $(find . -type f | wc -l) files"
 
       - name: Check signing secrets
         id: ks
