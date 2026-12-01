@@ -34,8 +34,9 @@ env:
   EXPECTED_LABEL: "DZ VELOCITY"
 
 jobs:
-  # ------------------------------------------------------------------ script parse check (informational)
-  lint:
+  # ------------------------------------------------------------------ smoke test: really RUN the game headless and look for script errors
+  # Not a gate for the APK (continue-on-error), but the annotations + the uploaded log show exactly which script breaks.
+  smoke:
     runs-on: ubuntu-22.04
     continue-on-error: true
     container:
@@ -46,26 +47,41 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          # the project lives in the repo as several zips (each under 20 MB): parts/*.zip (or DZ_VELOCITY_part*.zip in the root)
           mapfile -t zips < <(ls -1 parts/*.zip DZ_VELOCITY_part*.zip 2>/dev/null | sort -V)
-          if [ ${#zips[@]} -eq 0 ]; then echo "::error::no project zip files found (looked in parts/ and repo root)"; ls -la; exit 1; fi
+          if [ ${#zips[@]} -eq 0 ]; then echo "::error::no project zip files found"; exit 1; fi
           for z in "${zips[@]}"; do
             unzip -tq "$z" > /dev/null || { echo "::error::$z is damaged or incomplete - upload it again"; exit 1; }
-            echo "Extracting $z"; unzip -q -o "$z"
+            unzip -q -o "$z"
           done
           rm -rf parts DZ_VELOCITY_part*.zip
-          test -f project.godot || { echo "::error::project.godot not found after extraction (is a part missing?)"; exit 1; }
-          test -f models/vehicles/hypercar.glb || { echo "::error::vehicle models missing - a zip part was not uploaded"; exit 1; }
-          echo "Project extracted: $(find . -type f | wc -l) files"
+          test -f project.godot || { echo "::error::project.godot not found after extraction"; exit 1; }
       - name: Import project
         run: godot --headless --path . --import || true
-      - name: Parse every GDScript file
+      - name: Run the game headless (menu, Free Drive, map taps, sea / bridge sinking, walking)
+        shell: bash
         run: |
+          mkdir -p logs
+          timeout 120 godot --headless --path . res://scenes/menu.tscn --quit-after 120 > logs/menu.log 2>&1 || true
+          timeout 600 godot --headless --path . res://tests/probe_bugs.tscn > logs/free_drive_bugs.log 2>&1 || true
+          timeout 600 godot --headless --path . res://tests/probe_touch.tscn > logs/free_drive_touch.log 2>&1 || true
+          timeout 420 godot --headless --path . res://tests/flow.tscn --quit-after 1800 > logs/flow.log 2>&1 || true
           fail=0
-          for f in scripts/*.gd; do
-            out=$(godot --headless --path . --check-only --script "res://$f" 2>&1) || { echo "::error file=$f::parse failed"; echo "$out"; fail=1; }
+          for f in logs/*.log; do
+            if grep -E "SCRIPT ERROR|Parse Error|Failed to load script|Failed loading resource|Invalid (call|access|get|set)" "$f" > /dev/null; then
+              echo "::error file=$f::script errors found while running (see the smoke-logs artifact)"
+              grep -E -m20 "SCRIPT ERROR|Parse Error|Failed to load script|Failed loading resource|Invalid (call|access|get|set)" -A2 "$f" || true
+              fail=1
+            fi
           done
+          grep -h "DONE" logs/free_drive_bugs.log > /dev/null || { echo "::error::the Free Drive probe did not reach its end (crash or hang)"; fail=1; }
           exit $fail
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-logs
+          path: logs
+          retention-days: 14
 
   # ------------------------------------------------------------------ debug APK
   android-debug:
