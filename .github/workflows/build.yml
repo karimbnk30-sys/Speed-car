@@ -63,7 +63,7 @@ jobs:
           fi
 
           # Natural numeric order matters: later patch parts must override earlier files.
-          mapfile -t zips < <(printf '%s\\n' "${zips[@]}" | sort -V)
+          mapfile -t zips < <(printf '%s\n' "${zips[@]}" | sort -V)
 
           for z in "${zips[@]}"; do
             unzip -tq "$z" >/dev/null || {
@@ -170,7 +170,7 @@ jobs:
           fi
 
           # Natural numeric order matters: later patch parts must override earlier files.
-          mapfile -t zips < <(printf '%s\\n' "${zips[@]}" | sort -V)
+          mapfile -t zips < <(printf '%s\n' "${zips[@]}" | sort -V)
 
           for z in "${zips[@]}"; do
             unzip -tq "$z" >/dev/null || {
@@ -318,7 +318,7 @@ jobs:
           fi
 
           # Natural numeric order matters: later patch parts must override earlier files.
-          mapfile -t zips < <(printf '%s\\n' "${zips[@]}" | sort -V)
+          mapfile -t zips < <(printf '%s\n' "${zips[@]}" | sort -V)
 
           for z in "${zips[@]}"; do
             unzip -tq "$z" >/dev/null || {
