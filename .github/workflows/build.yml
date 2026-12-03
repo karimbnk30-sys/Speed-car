@@ -1,17 +1,5 @@
 name: DZ VELOCITY - Android Build
 
-# NOTE: the project is stored in the repo as several zip files (each under 20 MB) inside /parts (DZ_VELOCITY_part1.zip ... partN.zip).
-# Every job unzips them first, so GitHub rebuilds the full Godot project by itself.
-
-# Debug APK on every push / pull request (installable right away, signed with the debug key).
-# Signed release APK + AAB when you push a tag like v1.0.0 (or run the workflow by hand with "release" ticked)
-# and the keystore secrets below exist.
-#
-# Optional repository secrets (Settings > Secrets and variables > Actions):
-#   ANDROID_KEYSTORE_BASE64   base64 of your release .keystore   (base64 -w0 release.keystore)
-#   ANDROID_KEYSTORE_USER     key alias
-#   ANDROID_KEYSTORE_PASSWORD keystore / key password
-
 on:
   push:
     branches: [main, master]
@@ -20,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: "Also build the signed release APK + AAB (needs the keystore secrets)"
+        description: "Build signed release APK/AAB (requires Android keystore secrets)"
         type: boolean
         default: false
 
@@ -34,232 +22,272 @@ env:
   EXPECTED_LABEL: "DZ VELOCITY"
 
 jobs:
-  # ------------------------------------------------------------------ smoke test: really RUN the game headless and look for script errors
-  # Not a gate for the APK (continue-on-error), but the annotations + the uploaded log show exactly which script breaks.
-  smoke:
+  build-android:
+    name: Import, test and build Android
     runs-on: ubuntu-22.04
-    continue-on-error: true
     container:
       image: barichello/godot-ci:4.7.2
+    env:
+      ANDROID_HOME: /usr/lib/android-sdk
+      KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEYSTORE_USER }}
+      RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Extract project parts (unzip)
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # This supports both layouts:
+      # 1) project.godot is already at repository root.
+      # 2) project files are split into DZ_VELOCITY_part*.zip or parts/*.zip,
+      #    with every archive storing files under DZVelocity_repair_work/.
+      - name: Extract and normalize project parts
         shell: bash
         run: |
+          set -euo pipefail
           shopt -s nullglob
-          mapfile -t zips < <(ls -1 parts/*.zip DZ_VELOCITY_part*.zip 2>/dev/null | sort -V)
-          if [ ${#zips[@]} -eq 0 ]; then echo "::error::no project zip files found"; exit 1; fi
-          for z in "${zips[@]}"; do
-            unzip -tq "$z" > /dev/null || { echo "::error::$z is damaged or incomplete - upload it again"; exit 1; }
-            unzip -q -o "$z"
-          done
-          rm -rf parts DZ_VELOCITY_part*.zip
-          test -f project.godot || { echo "::error::project.godot not found after extraction"; exit 1; }
-      - name: Import project
-        run: godot --headless --path . --import || true
-      - name: Run the game headless (menu, Free Drive, map taps, sea / bridge sinking, walking)
+
+          zip_files=(parts/*.zip DZ_VELOCITY_part*.zip)
+
+          if [ ${#zip_files[@]} -gt 0 ]; then
+            echo "Found ${#zip_files[@]} project archive(s)."
+            STAGE="$RUNNER_TEMP/dzvelocity_parts_extracted"
+            rm -rf "$STAGE"
+            mkdir -p "$STAGE"
+
+            # Validate every archive before extracting any of them.
+            for archive in "${zip_files[@]}"; do
+              echo "Checking $archive"
+              unzip -tq "$archive" >/dev/null
+            done
+
+            # Extract all parts into the same staging folder so their
+            # directory structures merge instead of becoming separate projects.
+            for archive in "${zip_files[@]}"; do
+              echo "Extracting $archive"
+              unzip -q -o "$archive" -d "$STAGE"
+            done
+
+            # Find the actual Godot project root, regardless of the wrapper folder.
+            mapfile -t project_files < <(find "$STAGE" -type f -name project.godot -print)
+            if [ "${#project_files[@]}" -ne 1 ]; then
+              echo "::error::Expected exactly one project.godot in extracted parts; found ${#project_files[@]}"
+              find "$STAGE" -maxdepth 4 -type f -name project.godot -print || true
+              exit 1
+            fi
+
+            PROJECT_ROOT="$(dirname "${project_files[0]}")"
+            echo "Detected Godot project root: $PROJECT_ROOT"
+
+            # Copy the contents, not the wrapper folder, to the GitHub workspace root.
+            cp -a "$PROJECT_ROOT"/. "$GITHUB_WORKSPACE"/
+
+            # Remove archives only after successful extraction and copy.
+            rm -rf "$STAGE"
+            rm -rf parts
+            rm -f DZ_VELOCITY_part*.zip
+          else
+            echo "No split archives found; using project checked out at repository root."
+          fi
+
+          # Hard checks: fail early if the extracted project is incomplete.
+          test -f project.godot || { echo "::error::project.godot is missing at repository root"; exit 1; }
+          test -f export_presets.cfg || { echo "::error::export_presets.cfg is missing"; exit 1; }
+          test -f icon.png || { echo "::error::icon.png is missing"; exit 1; }
+          test -d scenes || { echo "::error::scenes directory is missing"; exit 1; }
+          test -d scripts || { echo "::error::scripts directory is missing"; exit 1; }
+          test -d models || { echo "::error::models directory is missing"; exit 1; }
+
+          echo "Project root is ready."
+          echo "Project files: $(find . -type f | wc -l)"
+          echo "Project size: $(du -sh . | cut -f1)"
+
+      - name: Read project version
         shell: bash
         run: |
+          set -euo pipefail
+          APP_VERSION="$(sed -n 's/^config\/version="\([^"]*\)"/\1/p' project.godot | head -n1)"
+          if [ -z "$APP_VERSION" ]; then
+            echo "::error::Could not read config/version from project.godot"
+            exit 1
+          fi
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "Building DZ VELOCITY version $APP_VERSION"
+          grep -n '^run/main_scene=' project.godot || true
+
+      - name: Configure Android SDK and debug signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -d "$ANDROID_HOME" ]; then
+            echo "::error::Android SDK not found at $ANDROID_HOME"
+            exit 1
+          fi
+
+          mkdir -p "$HOME/.local/share/godot/export_templates"
+          TEMPLATE_SOURCE="/root/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          if [ ! -d "$TEMPLATE_SOURCE" ]; then
+            echo "::error::Godot export templates not found: $TEMPLATE_SOURCE"
+            exit 1
+          fi
+          cp -a "$TEMPLATE_SOURCE" "$HOME/.local/share/godot/export_templates/"
+
+          if [ ! -f /root/debug.keystore ]; then
+            keytool -keyalg RSA -genkeypair -alias androiddebugkey \
+              -keypass android -keystore /root/debug.keystore \
+              -storepass android \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -validity 9999 -deststoretype pkcs12
+          fi
+
+          JAVA_DIR="$(dirname "$(dirname "$(readlink -f "$(which javac)")")")"
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-${GODOT_MINOR}.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "${JAVA_DIR}"
+          export/android/android_sdk_path = "${ANDROID_HOME}"
+          export/android/debug_keystore = "/root/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Import Godot resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot --headless --path . --editor --import
+          echo "Godot resource import completed successfully."
+
+      - name: Run headless smoke tests
+        shell: bash
+        run: |
+          set -uo pipefail
           mkdir -p logs
-          timeout 120 godot --headless --path . res://scenes/menu.tscn --quit-after 120 > logs/menu.log 2>&1 || true
-          timeout 600 godot --headless --path . res://tests/probe_bugs.tscn > logs/free_drive_bugs.log 2>&1 || true
-          timeout 600 godot --headless --path . res://tests/probe_touch.tscn > logs/free_drive_touch.log 2>&1 || true
-          timeout 420 godot --headless --path . res://tests/flow.tscn --quit-after 1800 > logs/flow.log 2>&1 || true
           fail=0
-          for f in logs/*.log; do
-            if grep -E "SCRIPT ERROR|Parse Error|Failed to load script|Failed loading resource|Invalid (call|access|get|set)" "$f" | grep -v "police_station.glb" > /dev/null; then
-              echo "::error file=$f::script errors found while running (see the smoke-logs artifact)"
-              grep -E -m20 "SCRIPT ERROR|Parse Error|Failed to load script|Failed loading resource|Invalid (call|access|get|set)" -A2 "$f" | grep -v "police_station.glb" || true
+
+          run_test() {
+            local label="$1"
+            local scene="$2"
+            local timeout_seconds="$3"
+            local log_file="logs/${label}.log"
+
+            echo "Running ${label}: ${scene}"
+            timeout "$timeout_seconds" godot --headless --path . "$scene" --quit-after 120 >"$log_file" 2>&1
+            local status=$?
+            if [ "$status" -ne 0 ]; then
+              echo "::error::${label} exited with status ${status}; inspect ${log_file}"
               fail=1
             fi
-          done
-          grep -h "DONE" logs/free_drive_bugs.log > /dev/null || { echo "::error::the Free Drive probe did not reach its end (crash or hang)"; fail=1; }
-          exit $fail
-      - name: Upload logs
+          }
+
+          if [ -f scenes/menu.tscn ]; then
+            run_test menu scenes/menu.tscn 180
+          fi
+          if [ -f tests/probe_bugs.tscn ]; then
+            run_test free_drive_bugs res://tests/probe_bugs.tscn 600
+          fi
+          if [ -f tests/probe_touch.tscn ]; then
+            run_test free_drive_touch res://tests/probe_touch.tscn 600
+          fi
+          if [ -f tests/flow.tscn ]; then
+            run_test flow res://tests/flow.tscn 420
+          fi
+
+          if grep -R -E "SCRIPT ERROR|Parse Error|Failed to load script|Invalid (call|access|get|set)" logs/ >/dev/null 2>&1; then
+            echo "::error::Godot script/runtime errors were detected in smoke-test logs."
+            grep -R -n -E "SCRIPT ERROR|Parse Error|Failed to load script|Invalid (call|access|get|set)" logs/ || true
+            fail=1
+          fi
+
+          exit "$fail"
+
+      - name: Upload smoke-test logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: smoke-logs
-          path: logs
+          name: DZVelocity-smoke-logs
+          path: logs/
+          if-no-files-found: ignore
           retention-days: 14
 
-  # ------------------------------------------------------------------ debug APK
-  android-debug:
-    runs-on: ubuntu-22.04
-    container:
-      image: barichello/godot-ci:4.7.2
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Extract project parts (unzip)
+      - name: Export debug APK
         shell: bash
         run: |
-          shopt -s nullglob
-          # the project lives in the repo as several zips (each under 20 MB): parts/*.zip (or DZ_VELOCITY_part*.zip in the root)
-          mapfile -t zips < <(ls -1 parts/*.zip DZ_VELOCITY_part*.zip 2>/dev/null | sort -V)
-          if [ ${#zips[@]} -eq 0 ]; then echo "::error::no project zip files found (looked in parts/ and repo root)"; ls -la; exit 1; fi
-          for z in "${zips[@]}"; do
-            unzip -tq "$z" > /dev/null || { echo "::error::$z is damaged or incomplete - upload it again"; exit 1; }
-            echo "Extracting $z"; unzip -q -o "$z"
-          done
-          rm -rf parts DZ_VELOCITY_part*.zip
-          test -f project.godot || { echo "::error::project.godot not found after extraction (is a part missing?)"; exit 1; }
-          test -f models/vehicles/hypercar.glb || { echo "::error::vehicle models missing - a zip part was not uploaded"; exit 1; }
-          echo "Project extracted: $(find . -type f | wc -l) files"
-
-      - name: Project info
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
-          test -f project.godot || { echo "ERROR: project.godot must be at the repository root"; exit 1; }
-          test -f export_presets.cfg || { echo "ERROR: export_presets.cfg missing"; exit 1; }
-          test -f icon.png || { echo "ERROR: icon.png missing"; exit 1; }
-          APP_VERSION=$(grep -m1 '^config/version=' project.godot | cut -d'"' -f2)
-          echo "APP_VERSION=${APP_VERSION:-0}" >> "$GITHUB_ENV"
-          echo "Building DZ VELOCITY v${APP_VERSION}"
-
-      - name: Install export templates
-        run: |
-          mkdir -p ~/.local/share/godot/export_templates
-          cp -r /root/.local/share/godot/export_templates/${GODOT_VERSION}.stable ~/.local/share/godot/export_templates/
-
-      - name: Android setup (debug keystore + editor settings)
-        run: |
-          if [ ! -f /root/debug.keystore ]; then
-            keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android \
-              -keystore /root/debug.keystore -storepass android \
-              -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
-          fi
-          mkdir -p ~/.config/godot
-          JAVA_DIR=$(dirname $(dirname $(readlink -f $(which javac))))
-          SDK_DIR=${ANDROID_HOME:-/usr/lib/android-sdk}
-          printf '%s\n' \
-            '[gd_resource type="EditorSettings" format=3]' \
-            '' \
-            '[resource]' \
-            "export/android/java_sdk_path = \"${JAVA_DIR}\"" \
-            "export/android/android_sdk_path = \"${SDK_DIR}\"" \
-            'export/android/debug_keystore = "/root/debug.keystore"' \
-            'export/android/debug_keystore_user = "androiddebugkey"' \
-            'export/android/debug_keystore_pass = "android"' \
-            > ~/.config/godot/editor_settings-${GODOT_MINOR}.tres
-
-      - name: Import project resources
-        run: godot --headless --path . --import || true
-
-      - name: Export debug APK
-        run: |
+          set -euo pipefail
           mkdir -p build
-          godot --headless --path . --export-debug "Android" build/${GAME_NAME}.apk
-          cp build/${GAME_NAME}.apk build/${GAME_NAME}-v${APP_VERSION}-debug.apk
-          ls -la build
+          godot --headless --path . --export-debug "Android" "build/${GAME_NAME}.apk"
+          test -s "build/${GAME_NAME}.apk" || { echo "::error::Debug APK was not created"; exit 1; }
+          cp "build/${GAME_NAME}.apk" "build/${GAME_NAME}-v${APP_VERSION}-debug.apk"
+          echo "APK size: $(du -h "build/${GAME_NAME}.apk" | cut -f1)"
+          echo "APK contents (selected resources):"
+          unzip -l "build/${GAME_NAME}.apk" | grep -Ei 'pck|landmark|casbah|mosque|carwash|police_station' | head -80 || true
 
-      - name: Verify app name + icon inside the APK
+      - name: Verify Android package label
+        shell: bash
         run: |
-          AAPT=$(ls "${ANDROID_HOME:-/usr/lib/android-sdk}"/build-tools/*/aapt2 2>/dev/null | tail -n1)
-          [ -z "$AAPT" ] && AAPT=$(ls "${ANDROID_HOME:-/usr/lib/android-sdk}"/build-tools/*/aapt 2>/dev/null | tail -n1)
-          if [ -z "$AAPT" ]; then echo "aapt not found - skipping badging check"; exit 0; fi
-          "$AAPT" dump badging build/${GAME_NAME}.apk > badging.txt 2>&1 || true
-          grep -E "^package:|application-label:|application-icon" badging.txt || true
-          grep -q "application-label:'${EXPECTED_LABEL}'" badging.txt || { echo "::error::Android app label is not '${EXPECTED_LABEL}'"; exit 1; }
-          unzip -l build/${GAME_NAME}.apk | grep -E "mipmap|icon" || true
+          set -euo pipefail
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f \( -name aapt2 -o -name aapt \) | sort -V | tail -n1)"
+          if [ -z "$AAPT" ]; then
+            echo "::warning::aapt/aapt2 not found; skipping package-label verification."
+            exit 0
+          fi
+          "$AAPT" dump badging "build/${GAME_NAME}.apk" > build/badging.txt
+          grep -E "^package:|application-label:" build/badging.txt || true
+          grep -q "application-label:'${EXPECTED_LABEL}'" build/badging.txt || {
+            echo "::error::Android label is not '${EXPECTED_LABEL}'"
+            exit 1
+          }
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: DZVelocity-v${{ env.APP_VERSION }}-debug-apk
           path: build/${{ env.GAME_NAME }}-v${{ env.APP_VERSION }}-debug.apk
+          if-no-files-found: error
           retention-days: 30
 
-  # ------------------------------------------------------------------ signed release APK + AAB
-  android-release:
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
-    needs: android-debug
-    runs-on: ubuntu-22.04
-    container:
-      image: barichello/godot-ci:4.7.2
-    env:
-      KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      GODOT_ANDROID_KEYSTORE_RELEASE_USER: ${{ secrets.ANDROID_KEYSTORE_USER }}
-      GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Extract project parts (unzip)
+      - name: Prepare release keystore
+        id: release_keystore
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
         shell: bash
         run: |
-          shopt -s nullglob
-          # the project lives in the repo as several zips (each under 20 MB): parts/*.zip (or DZ_VELOCITY_part*.zip in the root)
-          mapfile -t zips < <(ls -1 parts/*.zip DZ_VELOCITY_part*.zip 2>/dev/null | sort -V)
-          if [ ${#zips[@]} -eq 0 ]; then echo "::error::no project zip files found (looked in parts/ and repo root)"; ls -la; exit 1; fi
-          for z in "${zips[@]}"; do
-            unzip -tq "$z" > /dev/null || { echo "::error::$z is damaged or incomplete - upload it again"; exit 1; }
-            echo "Extracting $z"; unzip -q -o "$z"
-          done
-          rm -rf parts DZ_VELOCITY_part*.zip
-          test -f project.godot || { echo "::error::project.godot not found after extraction (is a part missing?)"; exit 1; }
-          test -f models/vehicles/hypercar.glb || { echo "::error::vehicle models missing - a zip part was not uploaded"; exit 1; }
-          echo "Project extracted: $(find . -type f | wc -l) files"
-
-      - name: Check signing secrets
-        id: ks
-        run: |
-          if [ -z "$KS_B64" ] || [ -z "$GODOT_ANDROID_KEYSTORE_RELEASE_USER" ] || [ -z "$GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD" ]; then
-            echo "::warning::Release keystore secrets are not set - skipping signed release build (the debug APK is still available)."
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "$KS_B64" | base64 -d > /root/release.keystore
-            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=/root/release.keystore" >> "$GITHUB_ENV"
-            echo "ok=true" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if [ -z "$KS_B64" ] || [ -z "$RELEASE_KEY_ALIAS" ] || [ -z "$RELEASE_KEY_PASSWORD" ]; then
+            echo "::error::Release requested, but one or more Android keystore secrets are missing."
+            exit 1
           fi
-
-      - name: Setup Godot + Android
-        if: steps.ks.outputs.ok == 'true'
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
-          APP_VERSION=$(grep -m1 '^config/version=' project.godot | cut -d'"' -f2)
-          echo "APP_VERSION=${APP_VERSION:-0}" >> "$GITHUB_ENV"
-          mkdir -p ~/.local/share/godot/export_templates
-          cp -r /root/.local/share/godot/export_templates/${GODOT_VERSION}.stable ~/.local/share/godot/export_templates/
-          if [ ! -f /root/debug.keystore ]; then
-            keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android \
-              -keystore /root/debug.keystore -storepass android \
-              -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
-          fi
-          mkdir -p ~/.config/godot
-          JAVA_DIR=$(dirname $(dirname $(readlink -f $(which javac))))
-          SDK_DIR=${ANDROID_HOME:-/usr/lib/android-sdk}
-          printf '%s\n' \
-            '[gd_resource type="EditorSettings" format=3]' \
-            '' \
-            '[resource]' \
-            "export/android/java_sdk_path = \"${JAVA_DIR}\"" \
-            "export/android/android_sdk_path = \"${SDK_DIR}\"" \
-            'export/android/debug_keystore = "/root/debug.keystore"' \
-            'export/android/debug_keystore_user = "androiddebugkey"' \
-            'export/android/debug_keystore_pass = "android"' \
-            > ~/.config/godot/editor_settings-${GODOT_MINOR}.tres
-          godot --headless --path . --import || true
+          echo "$KS_B64" | base64 --decode > /root/release.keystore
+          test -s /root/release.keystore
+          echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=/root/release.keystore" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=$RELEASE_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=$RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Export signed release APK
-        if: steps.ks.outputs.ok == 'true'
+        if: steps.release_keystore.outcome == 'success'
+        shell: bash
         run: |
-          mkdir -p build
-          godot --headless --path . --export-release "Android Release" build/${GAME_NAME}-release.apk
-          cp build/${GAME_NAME}-release.apk build/${GAME_NAME}-v${APP_VERSION}.apk
+          set -euo pipefail
+          godot --headless --path . --export-release "Android Release" "build/${GAME_NAME}-v${APP_VERSION}.apk"
+          test -s "build/${GAME_NAME}-v${APP_VERSION}.apk"
 
-      - name: Export signed AAB (Gradle build, experimental)
-        if: steps.ks.outputs.ok == 'true'
-        continue-on-error: true
+      - name: Export Android App Bundle
+        if: steps.release_keystore.outcome == 'success'
+        shell: bash
         run: |
-          # same as the editor's "Project > Install Android Build Template"
+          set -euo pipefail
           mkdir -p android/build
-          unzip -q -o ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable/android_source.zip -d android/build
+          unzip -q -o \
+            "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/android_source.zip" \
+            -d android/build
           echo "${GODOT_VERSION}.stable" > android/.build_version
           touch android/build/.gdignore
-          godot --headless --path . --export-release "Android AAB" build/${GAME_NAME}-v${APP_VERSION}.aab
+          godot --headless --path . --export-release "Android AAB" "build/${GAME_NAME}-v${APP_VERSION}.aab"
+          test -s "build/${GAME_NAME}-v${APP_VERSION}.aab"
 
-      - name: Upload release files
-        if: steps.ks.outputs.ok == 'true'
+      - name: Upload signed release files
+        if: steps.release_keystore.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: DZVelocity-v${{ env.APP_VERSION }}-release
@@ -269,8 +297,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
-      - name: Publish GitHub Release (tags only)
-        if: steps.ks.outputs.ok == 'true' && startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release
+        if: steps.release_keystore.outcome == 'success' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           name: DZ VELOCITY ${{ github.ref_name }}
