@@ -47,57 +47,64 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shopt -s nullglob
           STAGE="$RUNNER_TEMP/dzvelocity_stage"
           mkdir -p "$STAGE"
 
-          # Collect every numbered ZIP from either supported location.
-          mapfile -t zips < <(
-            find parts -maxdepth 1 -type f -name '*.zip' -print 2>/dev/null
-            find . -maxdepth 1 -type f -name 'DZ_VELOCITY_part*.zip' -print
-          )
+          # Find the ZIP parts ANYWHERE in the repository (root, parts/, or any sub-folder
+          # such as Speed-car-main/ when a whole folder was uploaded through the web page).
+          mapfile -t zips < <(find . -type f -name 'DZ_VELOCITY_part*.zip' -not -path './.git/*' | sort -V)
+
           if [ "${#zips[@]}" -eq 0 ]; then
-            echo "::error::No project ZIP parts found in parts/ or repository root"
-            ls -la
-            exit 1
-          fi
+            echo "No DZ_VELOCITY_part*.zip found - looking for an already-extracted project instead"
+            PJ=$(find . -type f -name project.godot -not -path './.git/*' | head -n1 || true)
+            if [ -z "$PJ" ]; then
+              echo "::error::No DZ_VELOCITY_part*.zip and no project.godot anywhere in the repository. The project files were not uploaded to GitHub."
+              echo "Repository contents (2 levels):"
+              find . -maxdepth 2 -not -path './.git/*' | sort | head -100
+              exit 1
+            fi
+            PJDIR=$(dirname "$PJ")
+            echo "Using the extracted project found in: $PJDIR"
+            if [ "$PJDIR" != "." ]; then
+              cp -a "$PJDIR/." "$GITHUB_WORKSPACE/"
+            fi
+          else
+            echo "Found ${#zips[@]} ZIP parts:"
+            printf '  %s\n' "${zips[@]}"
 
-          # Natural numeric order matters: later patch parts must override earlier files.
-          mapfile -t zips < <(printf '%s\n' "${zips[@]}" | sort -V)
+            # Natural numeric order matters: later patch parts must override earlier files.
+            for z in "${zips[@]}"; do
+              unzip -tq "$z" >/dev/null || {
+                echo "::error::$z is damaged or incomplete"
+                exit 1
+              }
+              echo "Extracting $(basename "$z")"
+              unzip -oq "$z" -d "$STAGE"
+            done
 
-          for z in "${zips[@]}"; do
-            unzip -tq "$z" >/dev/null || {
-              echo "::error::$z is damaged or incomplete"
+            # Parts 27-31 and 32-37 were packaged inside wrapper folders; merge their
+            # CONTENTS into the project root (the last wrapper wins).
+            for wrapper in p27root p28root part29 p30root p31root DZVelocity_repair_work; do
+              if [ -d "$STAGE/$wrapper" ]; then
+                echo "Merging patch folder: $wrapper"
+                cp -a "$STAGE/$wrapper/." "$STAGE/"
+                rm -rf "$STAGE/$wrapper"
+              fi
+            done
+
+            test -f "$STAGE/project.godot" || {
+              echo "::error::project.godot is missing after merging all ZIP parts"
+              find "$STAGE" -maxdepth 3 -name project.godot -print
               exit 1
             }
-            echo "Extracting $(basename "$z")"
-            unzip -oq "$z" -d "$STAGE"
-          done
 
-          # Parts 1-26 contain normal project-root paths. Parts 27-31 and 32-37
-          # were packaged inside wrapper folders; merge their CONTENTS into the
-          # actual Godot project root rather than copying only project.godot's folder.
-          for wrapper in p27root p28root part29 p30root p31root DZVelocity_repair_work; do
-            if [ -d "$STAGE/$wrapper" ]; then
-              echo "Merging patch folder: $wrapper"
-              cp -a "$STAGE/$wrapper/." "$STAGE/"
-              rm -rf "$STAGE/$wrapper"
-            fi
-          done
+            # Copy the assembled project into the checked-out repository root.
+            cp -a "$STAGE/." "$GITHUB_WORKSPACE/"
+          fi
 
-          # The extracted root must now contain the project and the added assets/scripts.
-          test -f "$STAGE/project.godot" || {
-            echo "::error::project.godot is missing after merging all ZIP parts"
-            find "$STAGE" -maxdepth 3 -name project.godot -print
-            exit 1
-          }
-
-          # Copy the assembled project into the checked-out repository, without
-          # deleting workflow files or repository metadata.
-          cp -a "$STAGE/." "$GITHUB_WORKSPACE/"
-
-          # Fail early if representative additions from the later parts are absent.
+          # Fail early if representative files are absent.
           required_files=(
+            "project.godot"
             "scripts/city_landmarks.gd"
             "scripts/walker.gd"
             "scripts/poi_roads.gd"
@@ -107,13 +114,12 @@ jobs:
           )
           for f in "${required_files[@]}"; do
             if [ ! -f "$GITHUB_WORKSPACE/$f" ]; then
-              echo "::error::Expected merged file is missing: $f"
+              echo "::error::Expected project file is missing: $f"
               exit 1
             fi
           done
 
-          echo "Merged project file count: $(find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' -not -name '*.zip' | wc -l)"
-          echo "Verified added parts 27-37 were merged into the project root."
+          echo "Project file count: $(find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' -not -name '*.zip' | wc -l)"
       - name: Import project
         run: godot --headless --path . --import || true
       - name: Run the game headless (menu, Free Drive, map taps, sea / bridge sinking, walking)
@@ -154,57 +160,64 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shopt -s nullglob
           STAGE="$RUNNER_TEMP/dzvelocity_stage"
           mkdir -p "$STAGE"
 
-          # Collect every numbered ZIP from either supported location.
-          mapfile -t zips < <(
-            find parts -maxdepth 1 -type f -name '*.zip' -print 2>/dev/null
-            find . -maxdepth 1 -type f -name 'DZ_VELOCITY_part*.zip' -print
-          )
+          # Find the ZIP parts ANYWHERE in the repository (root, parts/, or any sub-folder
+          # such as Speed-car-main/ when a whole folder was uploaded through the web page).
+          mapfile -t zips < <(find . -type f -name 'DZ_VELOCITY_part*.zip' -not -path './.git/*' | sort -V)
+
           if [ "${#zips[@]}" -eq 0 ]; then
-            echo "::error::No project ZIP parts found in parts/ or repository root"
-            ls -la
-            exit 1
-          fi
+            echo "No DZ_VELOCITY_part*.zip found - looking for an already-extracted project instead"
+            PJ=$(find . -type f -name project.godot -not -path './.git/*' | head -n1 || true)
+            if [ -z "$PJ" ]; then
+              echo "::error::No DZ_VELOCITY_part*.zip and no project.godot anywhere in the repository. The project files were not uploaded to GitHub."
+              echo "Repository contents (2 levels):"
+              find . -maxdepth 2 -not -path './.git/*' | sort | head -100
+              exit 1
+            fi
+            PJDIR=$(dirname "$PJ")
+            echo "Using the extracted project found in: $PJDIR"
+            if [ "$PJDIR" != "." ]; then
+              cp -a "$PJDIR/." "$GITHUB_WORKSPACE/"
+            fi
+          else
+            echo "Found ${#zips[@]} ZIP parts:"
+            printf '  %s\n' "${zips[@]}"
 
-          # Natural numeric order matters: later patch parts must override earlier files.
-          mapfile -t zips < <(printf '%s\n' "${zips[@]}" | sort -V)
+            # Natural numeric order matters: later patch parts must override earlier files.
+            for z in "${zips[@]}"; do
+              unzip -tq "$z" >/dev/null || {
+                echo "::error::$z is damaged or incomplete"
+                exit 1
+              }
+              echo "Extracting $(basename "$z")"
+              unzip -oq "$z" -d "$STAGE"
+            done
 
-          for z in "${zips[@]}"; do
-            unzip -tq "$z" >/dev/null || {
-              echo "::error::$z is damaged or incomplete"
+            # Parts 27-31 and 32-37 were packaged inside wrapper folders; merge their
+            # CONTENTS into the project root (the last wrapper wins).
+            for wrapper in p27root p28root part29 p30root p31root DZVelocity_repair_work; do
+              if [ -d "$STAGE/$wrapper" ]; then
+                echo "Merging patch folder: $wrapper"
+                cp -a "$STAGE/$wrapper/." "$STAGE/"
+                rm -rf "$STAGE/$wrapper"
+              fi
+            done
+
+            test -f "$STAGE/project.godot" || {
+              echo "::error::project.godot is missing after merging all ZIP parts"
+              find "$STAGE" -maxdepth 3 -name project.godot -print
               exit 1
             }
-            echo "Extracting $(basename "$z")"
-            unzip -oq "$z" -d "$STAGE"
-          done
 
-          # Parts 1-26 contain normal project-root paths. Parts 27-31 and 32-37
-          # were packaged inside wrapper folders; merge their CONTENTS into the
-          # actual Godot project root rather than copying only project.godot's folder.
-          for wrapper in p27root p28root part29 p30root p31root DZVelocity_repair_work; do
-            if [ -d "$STAGE/$wrapper" ]; then
-              echo "Merging patch folder: $wrapper"
-              cp -a "$STAGE/$wrapper/." "$STAGE/"
-              rm -rf "$STAGE/$wrapper"
-            fi
-          done
+            # Copy the assembled project into the checked-out repository root.
+            cp -a "$STAGE/." "$GITHUB_WORKSPACE/"
+          fi
 
-          # The extracted root must now contain the project and the added assets/scripts.
-          test -f "$STAGE/project.godot" || {
-            echo "::error::project.godot is missing after merging all ZIP parts"
-            find "$STAGE" -maxdepth 3 -name project.godot -print
-            exit 1
-          }
-
-          # Copy the assembled project into the checked-out repository, without
-          # deleting workflow files or repository metadata.
-          cp -a "$STAGE/." "$GITHUB_WORKSPACE/"
-
-          # Fail early if representative additions from the later parts are absent.
+          # Fail early if representative files are absent.
           required_files=(
+            "project.godot"
             "scripts/city_landmarks.gd"
             "scripts/walker.gd"
             "scripts/poi_roads.gd"
@@ -214,13 +227,12 @@ jobs:
           )
           for f in "${required_files[@]}"; do
             if [ ! -f "$GITHUB_WORKSPACE/$f" ]; then
-              echo "::error::Expected merged file is missing: $f"
+              echo "::error::Expected project file is missing: $f"
               exit 1
             fi
           done
 
-          echo "Merged project file count: $(find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' -not -name '*.zip' | wc -l)"
-          echo "Verified added parts 27-37 were merged into the project root."
+          echo "Project file count: $(find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' -not -name '*.zip' | wc -l)"
       - name: Project info
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
@@ -302,57 +314,64 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shopt -s nullglob
           STAGE="$RUNNER_TEMP/dzvelocity_stage"
           mkdir -p "$STAGE"
 
-          # Collect every numbered ZIP from either supported location.
-          mapfile -t zips < <(
-            find parts -maxdepth 1 -type f -name '*.zip' -print 2>/dev/null
-            find . -maxdepth 1 -type f -name 'DZ_VELOCITY_part*.zip' -print
-          )
+          # Find the ZIP parts ANYWHERE in the repository (root, parts/, or any sub-folder
+          # such as Speed-car-main/ when a whole folder was uploaded through the web page).
+          mapfile -t zips < <(find . -type f -name 'DZ_VELOCITY_part*.zip' -not -path './.git/*' | sort -V)
+
           if [ "${#zips[@]}" -eq 0 ]; then
-            echo "::error::No project ZIP parts found in parts/ or repository root"
-            ls -la
-            exit 1
-          fi
+            echo "No DZ_VELOCITY_part*.zip found - looking for an already-extracted project instead"
+            PJ=$(find . -type f -name project.godot -not -path './.git/*' | head -n1 || true)
+            if [ -z "$PJ" ]; then
+              echo "::error::No DZ_VELOCITY_part*.zip and no project.godot anywhere in the repository. The project files were not uploaded to GitHub."
+              echo "Repository contents (2 levels):"
+              find . -maxdepth 2 -not -path './.git/*' | sort | head -100
+              exit 1
+            fi
+            PJDIR=$(dirname "$PJ")
+            echo "Using the extracted project found in: $PJDIR"
+            if [ "$PJDIR" != "." ]; then
+              cp -a "$PJDIR/." "$GITHUB_WORKSPACE/"
+            fi
+          else
+            echo "Found ${#zips[@]} ZIP parts:"
+            printf '  %s\n' "${zips[@]}"
 
-          # Natural numeric order matters: later patch parts must override earlier files.
-          mapfile -t zips < <(printf '%s\n' "${zips[@]}" | sort -V)
+            # Natural numeric order matters: later patch parts must override earlier files.
+            for z in "${zips[@]}"; do
+              unzip -tq "$z" >/dev/null || {
+                echo "::error::$z is damaged or incomplete"
+                exit 1
+              }
+              echo "Extracting $(basename "$z")"
+              unzip -oq "$z" -d "$STAGE"
+            done
 
-          for z in "${zips[@]}"; do
-            unzip -tq "$z" >/dev/null || {
-              echo "::error::$z is damaged or incomplete"
+            # Parts 27-31 and 32-37 were packaged inside wrapper folders; merge their
+            # CONTENTS into the project root (the last wrapper wins).
+            for wrapper in p27root p28root part29 p30root p31root DZVelocity_repair_work; do
+              if [ -d "$STAGE/$wrapper" ]; then
+                echo "Merging patch folder: $wrapper"
+                cp -a "$STAGE/$wrapper/." "$STAGE/"
+                rm -rf "$STAGE/$wrapper"
+              fi
+            done
+
+            test -f "$STAGE/project.godot" || {
+              echo "::error::project.godot is missing after merging all ZIP parts"
+              find "$STAGE" -maxdepth 3 -name project.godot -print
               exit 1
             }
-            echo "Extracting $(basename "$z")"
-            unzip -oq "$z" -d "$STAGE"
-          done
 
-          # Parts 1-26 contain normal project-root paths. Parts 27-31 and 32-37
-          # were packaged inside wrapper folders; merge their CONTENTS into the
-          # actual Godot project root rather than copying only project.godot's folder.
-          for wrapper in p27root p28root part29 p30root p31root DZVelocity_repair_work; do
-            if [ -d "$STAGE/$wrapper" ]; then
-              echo "Merging patch folder: $wrapper"
-              cp -a "$STAGE/$wrapper/." "$STAGE/"
-              rm -rf "$STAGE/$wrapper"
-            fi
-          done
+            # Copy the assembled project into the checked-out repository root.
+            cp -a "$STAGE/." "$GITHUB_WORKSPACE/"
+          fi
 
-          # The extracted root must now contain the project and the added assets/scripts.
-          test -f "$STAGE/project.godot" || {
-            echo "::error::project.godot is missing after merging all ZIP parts"
-            find "$STAGE" -maxdepth 3 -name project.godot -print
-            exit 1
-          }
-
-          # Copy the assembled project into the checked-out repository, without
-          # deleting workflow files or repository metadata.
-          cp -a "$STAGE/." "$GITHUB_WORKSPACE/"
-
-          # Fail early if representative additions from the later parts are absent.
+          # Fail early if representative files are absent.
           required_files=(
+            "project.godot"
             "scripts/city_landmarks.gd"
             "scripts/walker.gd"
             "scripts/poi_roads.gd"
@@ -362,13 +381,12 @@ jobs:
           )
           for f in "${required_files[@]}"; do
             if [ ! -f "$GITHUB_WORKSPACE/$f" ]; then
-              echo "::error::Expected merged file is missing: $f"
+              echo "::error::Expected project file is missing: $f"
               exit 1
             fi
           done
 
-          echo "Merged project file count: $(find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' -not -name '*.zip' | wc -l)"
-          echo "Verified added parts 27-37 were merged into the project root."
+          echo "Project file count: $(find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' -not -name '*.zip' | wc -l)"
       - name: Check signing secrets
         id: ks
         run: |
