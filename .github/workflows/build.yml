@@ -120,7 +120,7 @@ jobs:
           done
 
           echo "Project file count: $(find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' -not -name '*.zip' | wc -l)"
-      - name: Apply GDScript fixes (type inference in autopilot code)
+      - name: Apply GDScript fixes (type inference errors)
         shell: bash
         run: |
           set -euo pipefail
@@ -135,6 +135,17 @@ jobs:
           grep -n "_autopilot_nearest_lane\|var lane_ahead" "$f" || true
           if grep -nE "var (lane_info|target_info|lane_ahead) :=" "$f"; then
             echo "::error::GDScript fix was not applied to scripts/main.gd"
+            exit 1
+          fi
+
+          # city_landmarks.gd: '_route' has no type, so '_route.length * 0.34' is untyped and
+          # 'var s := ...' is a parse error ("Cannot infer the type of s"). Declare it as float.
+          g="$GITHUB_WORKSPACE/scripts/city_landmarks.gd"
+          test -f "$g"
+          sed -i 's|var s := _route.length|var s: float = _route.length|' "$g"
+          grep -n "var s" "$g" || true
+          if grep -nE "var s := _route" "$g"; then
+            echo "::error::GDScript fix was not applied to scripts/city_landmarks.gd"
             exit 1
           fi
       - name: Import project
@@ -250,7 +261,7 @@ jobs:
           done
 
           echo "Project file count: $(find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' -not -name '*.zip' | wc -l)"
-      - name: Apply GDScript fixes (type inference in autopilot code)
+      - name: Apply GDScript fixes (type inference errors)
         shell: bash
         run: |
           set -euo pipefail
@@ -265,6 +276,17 @@ jobs:
           grep -n "_autopilot_nearest_lane\|var lane_ahead" "$f" || true
           if grep -nE "var (lane_info|target_info|lane_ahead) :=" "$f"; then
             echo "::error::GDScript fix was not applied to scripts/main.gd"
+            exit 1
+          fi
+
+          # city_landmarks.gd: '_route' has no type, so '_route.length * 0.34' is untyped and
+          # 'var s := ...' is a parse error ("Cannot infer the type of s"). Declare it as float.
+          g="$GITHUB_WORKSPACE/scripts/city_landmarks.gd"
+          test -f "$g"
+          sed -i 's|var s := _route.length|var s: float = _route.length|' "$g"
+          grep -n "var s" "$g" || true
+          if grep -nE "var s := _route" "$g"; then
+            echo "::error::GDScript fix was not applied to scripts/city_landmarks.gd"
             exit 1
           fi
       - name: Project info
@@ -421,7 +443,7 @@ jobs:
           done
 
           echo "Project file count: $(find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' -not -name '*.zip' | wc -l)"
-      - name: Apply GDScript fixes (type inference in autopilot code)
+      - name: Apply GDScript fixes (type inference errors)
         shell: bash
         run: |
           set -euo pipefail
@@ -436,6 +458,17 @@ jobs:
           grep -n "_autopilot_nearest_lane\|var lane_ahead" "$f" || true
           if grep -nE "var (lane_info|target_info|lane_ahead) :=" "$f"; then
             echo "::error::GDScript fix was not applied to scripts/main.gd"
+            exit 1
+          fi
+
+          # city_landmarks.gd: '_route' has no type, so '_route.length * 0.34' is untyped and
+          # 'var s := ...' is a parse error ("Cannot infer the type of s"). Declare it as float.
+          g="$GITHUB_WORKSPACE/scripts/city_landmarks.gd"
+          test -f "$g"
+          sed -i 's|var s := _route.length|var s: float = _route.length|' "$g"
+          grep -n "var s" "$g" || true
+          if grep -nE "var s := _route" "$g"; then
+            echo "::error::GDScript fix was not applied to scripts/city_landmarks.gd"
             exit 1
           fi
       - name: Check signing secrets
