@@ -120,6 +120,23 @@ jobs:
           done
 
           echo "Project file count: $(find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' -not -name '*.zip' | wc -l)"
+      - name: Apply GDScript fixes (type inference in autopilot code)
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$GITHUB_WORKSPACE/scripts/main.gd"
+          test -f "$f"
+          # Godot 4 refuses ':=' when the value has no declared type, which stops main.gd
+          # from loading (grey screen). Give those variables / the function explicit types.
+          sed -i 's|^func _autopilot_nearest_lane(p: Vector2, desired: Vector2):$|func _autopilot_nearest_lane(p: Vector2, desired: Vector2) -> Dictionary:|' "$f"
+          sed -i 's|var lane_info := _autopilot_nearest_lane(|var lane_info: Dictionary = _autopilot_nearest_lane(|' "$f"
+          sed -i 's|var target_info := _autopilot_nearest_lane(|var target_info: Dictionary = _autopilot_nearest_lane(|' "$f"
+          sed -i 's|var lane_ahead := lane.pos_at(|var lane_ahead: Vector2 = lane.pos_at(|' "$f"
+          grep -n "_autopilot_nearest_lane\|var lane_ahead" "$f" || true
+          if grep -nE "var (lane_info|target_info|lane_ahead) :=" "$f"; then
+            echo "::error::GDScript fix was not applied to scripts/main.gd"
+            exit 1
+          fi
       - name: Import project
         run: godot --headless --path . --import || true
       - name: Run the game headless (menu, Free Drive, map taps, sea / bridge sinking, walking)
@@ -233,6 +250,23 @@ jobs:
           done
 
           echo "Project file count: $(find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' -not -name '*.zip' | wc -l)"
+      - name: Apply GDScript fixes (type inference in autopilot code)
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$GITHUB_WORKSPACE/scripts/main.gd"
+          test -f "$f"
+          # Godot 4 refuses ':=' when the value has no declared type, which stops main.gd
+          # from loading (grey screen). Give those variables / the function explicit types.
+          sed -i 's|^func _autopilot_nearest_lane(p: Vector2, desired: Vector2):$|func _autopilot_nearest_lane(p: Vector2, desired: Vector2) -> Dictionary:|' "$f"
+          sed -i 's|var lane_info := _autopilot_nearest_lane(|var lane_info: Dictionary = _autopilot_nearest_lane(|' "$f"
+          sed -i 's|var target_info := _autopilot_nearest_lane(|var target_info: Dictionary = _autopilot_nearest_lane(|' "$f"
+          sed -i 's|var lane_ahead := lane.pos_at(|var lane_ahead: Vector2 = lane.pos_at(|' "$f"
+          grep -n "_autopilot_nearest_lane\|var lane_ahead" "$f" || true
+          if grep -nE "var (lane_info|target_info|lane_ahead) :=" "$f"; then
+            echo "::error::GDScript fix was not applied to scripts/main.gd"
+            exit 1
+          fi
       - name: Project info
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
@@ -387,6 +421,23 @@ jobs:
           done
 
           echo "Project file count: $(find "$GITHUB_WORKSPACE" -type f -not -path '*/.git/*' -not -name '*.zip' | wc -l)"
+      - name: Apply GDScript fixes (type inference in autopilot code)
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$GITHUB_WORKSPACE/scripts/main.gd"
+          test -f "$f"
+          # Godot 4 refuses ':=' when the value has no declared type, which stops main.gd
+          # from loading (grey screen). Give those variables / the function explicit types.
+          sed -i 's|^func _autopilot_nearest_lane(p: Vector2, desired: Vector2):$|func _autopilot_nearest_lane(p: Vector2, desired: Vector2) -> Dictionary:|' "$f"
+          sed -i 's|var lane_info := _autopilot_nearest_lane(|var lane_info: Dictionary = _autopilot_nearest_lane(|' "$f"
+          sed -i 's|var target_info := _autopilot_nearest_lane(|var target_info: Dictionary = _autopilot_nearest_lane(|' "$f"
+          sed -i 's|var lane_ahead := lane.pos_at(|var lane_ahead: Vector2 = lane.pos_at(|' "$f"
+          grep -n "_autopilot_nearest_lane\|var lane_ahead" "$f" || true
+          if grep -nE "var (lane_info|target_info|lane_ahead) :=" "$f"; then
+            echo "::error::GDScript fix was not applied to scripts/main.gd"
+            exit 1
+          fi
       - name: Check signing secrets
         id: ks
         run: |
